@@ -1,0 +1,92 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Private user profile, settings, and inline library index (large playlists and liked songs are stored in chunked subcollections).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "username": { "type": "string", "maxLength": 100 },
+        "likedSongs": { "type": "array" },
+        "likedChunkCount": { "type": "number" },
+        "playlists": { "type": "array" },
+        "playlistStorage": { "type": "string", "enum": ["inline", "chunked"] },
+        "favoriteArtists": { "type": "array" },
+        "tasteProfile": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username"]
+    },
+    "UserPlaylist": {
+      "title": "User Playlist Metadata",
+      "description": "Metadata document for a user's playlist; songs are stored in chunk subcollection docs (up to 350 songs per chunk).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "number" },
+        "coverUrl": { "type": "string" },
+        "songCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "isPublic": { "type": "boolean" },
+        "publicId": { "type": "string", "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "songCount", "chunkCount", "updatedAt"]
+    },
+    "SongChunk": {
+      "title": "Song Chunk",
+      "description": "A bounded slice of songs (up to 450) so playlists of 2,000+ songs stay far under Firestore's 1 MiB document limit.",
+      "type": "object",
+      "properties": {
+        "index": { "type": "number" },
+        "songs": { "type": "array" }
+      },
+      "required": ["index", "songs"]
+    },
+    "PublicPlaylist": {
+      "title": "Public Playlist",
+      "description": "A playlist shared with the community (first 400 songs inline, additional songs in chunks subcollection).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string" },
+        "username": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "coverUrl": { "type": "string" },
+        "songs": { "type": "array" },
+        "songCount": { "type": "number" },
+        "chunkCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "username", "title", "songs", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile and private library index."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": "UserPlaylist",
+      "description": "Metadata for each private user playlist."
+    },
+    "/users/{userId}/playlists/{playlistId}/chunks/{chunkId}": {
+      "schema": "SongChunk",
+      "description": "Bounded song chunks (<= 450 tracks each) for a user playlist."
+    },
+    "/users/{userId}/liked_chunks/{chunkId}": {
+      "schema": "SongChunk",
+      "description": "Bounded song chunks (<= 450 tracks each) for large Liked Songs libraries."
+    },
+    "/public_playlists/{playlistId}": {
+      "schema": "PublicPlaylist",
+      "description": "Publicly shared playlists."
+    },
+    "/public_playlists/{playlistId}/chunks/{chunkId}": {
+      "schema": "SongChunk",
+      "description": "Additional bounded song chunks for shared playlists larger than 400 tracks."
+    }
+  }
+}

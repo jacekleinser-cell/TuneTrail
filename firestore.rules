@@ -1,0 +1,143 @@
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users/{userId}
+//   - Private user profile, taste profile, favoriteArtists, inline fallback or chunked index
+// Subcollection: users/{userId}/playlists/{playlistId}
+//   - Playlist metadata: id, name, songCount, chunkCount, createdAt?, coverUrl?, updatedAt
+// Subcollection: users/{userId}/playlists/{playlistId}/chunks/{chunkId}
+//   - Bounded song slice: index (int), songs (list <= 450)
+// Subcollection: users/{userId}/liked_chunks/{chunkId}
+//   - Bounded liked songs slice: index (int), songs (list <= 450)
+// Collection: public_playlists/{playlistId}
+//   - Community playlist metadata + up to 400 inline songs + optional chunkCount
+// Subcollection: public_playlists/{playlistId}/chunks/{chunkId}
+//   - Additional bounded song slices (<= 450) for public playlists > 400 songs
+//
+// ===============================================================
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "nstrucks@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 120 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAny(['likedSongs', 'likedChunkCount', 'playlists', 'playlistStorage', 'favoriteArtists', 'tasteProfile', 'updatedAt', 'uid', 'username', 'role']) &&
+             (!('uid' in data) || data.uid is string) &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 100)) &&
+             (!('likedSongs' in data) || (data.likedSongs is list && data.likedSongs.size() <= 500)) &&
+             (!('likedChunkCount' in data) || (data.likedChunkCount is number && data.likedChunkCount >= 0 && data.likedChunkCount <= 200)) &&
+             (!('playlists' in data) || (data.playlists is list && data.playlists.size() <= 200)) &&
+             (!('playlistStorage' in data) || data.playlistStorage in ['inline', 'chunked']) &&
+             (!('favoriteArtists' in data) || (data.favoriteArtists is list && data.favoriteArtists.size() <= 500)) &&
+             (!('updatedAt' in data) || data.updatedAt is timestamp) &&
+             (!('role' in data) || data.role in ['user', 'admin']);
+    }
+
+    function isValidUserPlaylist(data, playlistId) {
+      return data.keys().hasAll(['id', 'name', 'songCount', 'chunkCount', 'updatedAt']) &&
+             data.keys().hasOnly(['id', 'name', 'createdAt', 'coverUrl', 'songCount', 'chunkCount', 'isPublic', 'publicId', 'updatedAt']) &&
+             data.id is string && data.id == playlistId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 140 &&
+             (!('createdAt' in data) || data.createdAt is number) &&
+             (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 350000)) &&
+             data.songCount is number && data.songCount >= 0 && data.songCount <= 25000 &&
+             data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 100 &&
+             (!('isPublic' in data) || data.isPublic is bool) &&
+             (!('publicId' in data) || (data.publicId is string && isValidId(data.publicId))) &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidSongChunk(data) {
+      return data.keys().hasAll(['index', 'songs']) &&
+             data.keys().hasOnly(['index', 'songs']) &&
+             data.index is number && data.index >= 0 && data.index <= 200 &&
+             data.songs is list && data.songs.size() <= 450 &&
+             (data.songs.size() == 0 || data.songs[0] is map);
+    }
+
+    function isValidPublicPlaylist(data) {
+      return data.keys().hasAll(['id', 'userId', 'username', 'title', 'songs', 'createdAt']) &&
+             data.id is string && data.id.size() > 0 && data.id.size() <= 120 &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.username is string && data.username.size() > 0 && data.username.size() <= 100 &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 120 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+             (!('coverUrl' in data) || (data.coverUrl is string && data.coverUrl.size() <= 350000)) &&
+             data.songs is list && data.songs.size() <= 500 &&
+             (!('songCount' in data) || (data.songCount is number && data.songCount >= 0 && data.songCount <= 25000)) &&
+             (!('chunkCount' in data) || (data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 100)) &&
+             data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data) &&
+                      (!('role' in request.resource.data) || request.resource.data.role == 'user' || isAdmin());
+      allow update: if (isOwner(userId) && isValidUser(request.resource.data) &&
+                        (!('role' in request.resource.data) || request.resource.data.role == resource.data.role || isAdmin())) ||
+                      isAdmin();
+      allow delete: if isAdmin();
+
+      match /playlists/{playlistId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(playlistId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) && isValidId(playlistId) && isValidUserPlaylist(request.resource.data, playlistId);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(playlistId);
+
+        match /chunks/{chunkId} {
+          allow get: if (isOwner(userId) || isAdmin()) && isValidId(chunkId);
+          allow list: if isOwner(userId) || isAdmin();
+          allow create, update: if isOwner(userId) && isValidId(chunkId) && isValidSongChunk(request.resource.data);
+          allow delete: if (isOwner(userId) || isAdmin()) && isValidId(chunkId);
+        }
+      }
+
+      match /liked_chunks/{chunkId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(chunkId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isOwner(userId) && isValidId(chunkId) && isValidSongChunk(request.resource.data);
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(chunkId);
+      }
+    }
+
+    match /public_playlists/{playlistId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && isValidId(playlistId) && isValidPublicPlaylist(request.resource.data);
+      allow update: if isDocOwner() && isValidId(playlistId) && isValidPublicPlaylist(request.resource.data);
+      allow delete: if isDocOwner() && isValidId(playlistId);
+
+      match /chunks/{chunkId} {
+        allow read: if true;
+        allow create, update: if isAuthenticated() && isValidId(chunkId) &&
+          get(/databases/$(database)/documents/public_playlists/$(playlistId)).data.userId == request.auth.uid &&
+          isValidSongChunk(request.resource.data);
+        allow delete: if isAuthenticated() && isValidId(chunkId) &&
+          get(/databases/$(database)/documents/public_playlists/$(playlistId)).data.userId == request.auth.uid;
+      }
+    }
+  }
+}
